@@ -29,7 +29,7 @@ class FakeEmbedder:
         pass
 
     def __call__(self, image, boxes):
-        return np.zeros((len(boxes), 1280), np.float32)
+        return np.zeros((len(boxes), 512), np.float32)
 
 
 class Upload:

@@ -64,8 +64,8 @@ uv sync --group app
 uv run streamlit run streamlit_app/app.py
 ```
 
-Timing with YOLO11s (default video / multi-camera sample): about 45 s / 2 min on 2 CPU cores, 35 s / 45 s on an
-RTX 3090 (tracking and video encoding stay on the CPU). The YOLO weights download on the first run.
+Timing with YOLO11s (default video / multi-camera sample): about 80 s / 3 min on 2 CPU cores, 35 s / 45 s on an
+RTX 3090 (tracking and video encoding stay on the CPU). The YOLO and OSNet weights download on the first run.
 
 Regenerate the bundled sample from the full dataset: `uv run python scripts/make_app_sample.py`.
 
@@ -82,11 +82,11 @@ calibrated (intrinsics + extrinsics), which is what makes cross-camera associati
 |---|---|---|
 | 1. Load | `wildtrack.py` | Read the 7 images of a frame (already undistorted), annotations and calibration. |
 | 2. Detect | `detection.py` | COCO-pretrained YOLO11m, class *person*, input 1280 px, confidence ≥ 0.3. |
-| 3. Embed | `tracking.py` | Crop every box, resize to 224x224, MobileNetV2 features (1280-d, L2-normalised). |
+| 3. Embed | `tracking.py`, `osnet.py` | Crop every box, resize to 256x128, OSNet-AIN x1.0 person re-identification features (trained on MSMT17; 512-d, L2-normalised). |
 | 4. Track per camera | `tracking.py` | DeepSORT: Kalman-filter motion prediction + Hungarian matching on appearance (cosine) gated by motion, then IoU. Confirmed after 2 hits, dropped after 5 missed frames. |
 | 5. Project | `geometry.py` | Bottom-centre of each box (the feet) → ground plane via the homography `H = K [r1 r2 t]`. Boxes whose feet land outside the annotated area are dropped (WILDTRACK labels only that area). |
-| 6. Fuse cameras | `association.py` | Per frame, ground points of different cameras within 1.25 m are one person (complete linkage, at most one box per camera). Position = mean. People seen by only one camera are dropped: those points are mostly occluded boxes projected to the wrong place. |
-| 7. Track on the ground | `association.py` | Hungarian matching of fused people to global tracks: cost = distance to the predicted position (constant velocity, gate 1 m per 0.5 s) − share of the person's DeepSORT ids that already belong to that track (ID votes, which widen the gate to 2 m per frame). New tracks for unmatched people; tracks end after 5 unseen frames; tracks shorter than 5 frames are dropped. |
+| 6. Fuse cameras | `association.py` | Per frame, ground points of different cameras within 1.25 m are one person (complete linkage, at most one box per camera), merging pairs that are close and look alike first. Position = mean. People seen by only one camera are dropped: those points are mostly occluded boxes projected to the wrong place. |
+| 7. Track on the ground | `association.py` | Hungarian matching of fused people to global tracks: cost = distance to the predicted position (constant velocity, gate 1 m per 0.5 s) − share of the person's DeepSORT ids that already belong to that track (ID votes, which widen the gate to 2 m per frame) + appearance distance (above 0.3 it is somebody else). New tracks for unmatched people; tracks end after 5 unseen frames; tracks shorter than 5 frames are dropped. |
 | 8. Evaluate | `evaluate.py` | MOTA / IDF1 per camera, across cameras, and on the ground plane. |
 
 ## Metrics
@@ -108,16 +108,17 @@ Pretrained models only, RTX 3090, ~8 min for 400 frames x 7 cameras (detection d
 
 | View | All 400 frames: MOTA | IDF1 | Precision | Recall | Test split (last 40): MOTA | IDF1 |
 |---|---|---|---|---|---|---|
-| **ground** (1 m) | **0.498** | **0.577** | 0.788 | 0.711 | **0.637** | **0.733** |
-| cross_camera (boxes, global ids) | 0.351 | 0.427 | 0.801 | 0.522 | 0.389 | 0.521 |
-| per camera, mean C1-C7 | 0.222 | 0.456 | 0.720 | 0.602 | 0.271 | 0.528 |
+| **ground** (1 m) | **0.519** | **0.692** | 0.796 | 0.709 | **0.647** | **0.819** |
+| cross_camera (boxes, global ids) | 0.370 | 0.561 | 0.803 | 0.520 | 0.412 | 0.639 |
+| per camera, mean C1-C7 | 0.227 | 0.478 | 0.720 | 0.601 | 0.275 | 0.546 |
 
-313 people in the ground truth, 300 global identities found. Camera C4 is the weak one (MOTA −0.46): it sees mostly
+313 people in the ground truth, 283 global identities found. Camera C4 is the weak one (MOTA −0.46): it sees mostly
 the edge of the area, where few people are annotated. The association settings (`fuse_radius_cm`, `min_cameras`)
-were chosen by comparing a few values on all 400 frames, so treat these numbers as a baseline, not a benchmark
+were chosen by comparing a few values on all 400 frames (the appearance settings only on the first 360), so treat these numbers as a baseline, not a benchmark
 result. For comparison, published multi-view trackers trained on WILDTRACK reach ground MOTA around 0.85-0.9.
 
-What the association redesign changed (same detections and DeepSORT tracks, all frames, ground plane):
+What the association redesign changed (same detections, all frames, ground plane; the DeepSORT tracks change only in
+the last row):
 
 | Association | MOTA | IDF1 |
 |---|---|---|
@@ -125,12 +126,11 @@ What the association redesign changed (same detections and DeepSORT tracks, all 
 | + drop boxes outside the annotated area | −0.274 | 0.470 |
 | Fuse per frame + ground tracking (1 camera enough) | 0.239 | 0.482 |
 | + require ≥ 2 cameras | 0.492 | 0.580 |
-| + limit id-linked jumps to 2 m per frame (final) | 0.498 | 0.577 |
+| + limit id-linked jumps to 2 m per frame | 0.498 | 0.577 |
+| + OSNet instead of MobileNetV2, also used in fusing and ground tracking (final) | 0.519 | 0.692 |
 
 ## Known limitations / next steps
 
-- The appearance model is an ImageNet MobileNetV2, not a person re-identification model; swapping in a ReID model
-  (e.g. OSNet trained on Market-1501) should reduce DeepSORT identity switches, which the ground tracker inherits.
 - Requiring 2 cameras removes most false positives but also people only one camera sees (recall 0.72).
 - 2 fps is coarse for a Kalman filter: people move up to ~1 m between frames.
 - Feet of people cut off by the image border or occluded project to wrong ground positions.

@@ -197,7 +197,7 @@ with tab_multi:
         table = pd.DataFrame(metrics).T[["mota", "idf1", "precision", "recall", "num_switches", "num_unique_objects"]]
         st.dataframe(table.style.format("{:.3f}", subset=["mota", "idf1", "precision", "recall"]))
         st.caption(f"Only {len(ds.frames)} frames: the numbers are noisier than the full-dataset results in the "
-                   "README (ground MOTA 0.50 / IDF1 0.58 on all 400 frames with YOLO11m at full resolution).")
+                   "README (ground MOTA 0.52 / IDF1 0.69 on all 400 frames with YOLO11m at full resolution).")
         st.download_button("Download video", video_bytes, "multi_camera.mp4", "video/mp4")
     elif result:
         st.info("Settings changed: press **Run multi-camera tracking** again.")

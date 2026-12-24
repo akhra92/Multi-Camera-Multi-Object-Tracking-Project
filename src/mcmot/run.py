@@ -51,7 +51,9 @@ def track_all(ds: Wildtrack, frames: list[int], cfg: dict, det: PersonDetector |
     a = cfg["association"]
     ground_tracker = GroundTracker(fuse_radius=a["fuse_radius_cm"], max_step=a["max_step_cm"],
                                    max_jump=a["max_jump_cm"], vote_weight=a["vote_weight"], max_age=a["max_age"],
-                                   min_length=a["min_length"], min_cameras=a["min_cameras"])
+                                   min_length=a["min_length"], min_cameras=a["min_cameras"],
+                                   appearance_weight=a["appearance_weight"],
+                                   max_appearance_distance=a["max_appearance_distance"])
     local_rows = []
     for t, frame in enumerate(frames if progress else tqdm(frames, desc="detect + track")):
         if progress:
@@ -65,7 +67,7 @@ def track_all(ds: Wildtrack, frames: list[int], cfg: dict, det: PersonDetector |
                     continue  # WILDTRACK only annotates people inside the 12 m x 36 m area
                 local_rows.append({"frame": frame, "cam": cam, "local_id": o.track_id, "box": o.box.tolist(),
                                    "score": o.score, "gx": xy[0], "gy": xy[1]})
-                obs.append(Observation(cam, o.track_id, xy))
+                obs.append(Observation(cam, o.track_id, xy, o.feature))
         ground_tracker.update(t, frame, obs)
     assign, ground = ground_tracker.results()
     rows = [{**r, "global_id": assign[k]} for r in local_rows

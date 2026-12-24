@@ -12,7 +12,7 @@ tracker:                # DeepSORT, one per camera; frames are 2 fps, so ages ar
   max_age: 5            # missed frames before a track is deleted (2.5 s)
   n_init: 2             # hits before a track is confirmed
   max_iou_distance: 0.7
-  max_cosine_distance: 0.3
+  max_cosine_distance: 0.5   # OSNet distances: same person ~0.1, different people ~0.5
   nn_budget: 50         # appearance gallery size per track
 
 association:            # cameras -> one point per person (fuse), then ground-plane tracking (global ids)
@@ -22,6 +22,8 @@ association:            # cameras -> one point per person (fuse), then ground-pl
   max_step_cm: 100      # max move between frames (0.5 s) to continue a global track
   max_jump_cm: 200      # the same limit when a DeepSORT id links the person to the track (per frame since last seen)
   vote_weight: 1.0      # weight of DeepSORT id continuity vs ground distance
+  appearance_weight: 2.0          # weight of OSNet appearance vs ground distance, in fusing and in tracking
+  max_appearance_distance: 0.3    # cosine distance above which a person cannot continue a global track
   max_age: 5            # frames a global track survives unseen
   min_length: 5         # drop global tracks shorter than this (frames)
 

@@ -39,6 +39,24 @@ def test_fuse_keeps_one_box_per_camera():
     assert all(len({obs[k].cam for k in g}) == len(g) for g in fuse(obs, radius=100))
 
 
+def test_fuse_prefers_people_who_look_alike():
+    """Camera 1's person stands slightly closer to the wrong person of camera 0, but looks like the other one."""
+    red, blue = np.array([1.0, 0.0]), np.array([0.0, 1.0])
+    obs = [Observation(0, 1, np.array([0.0, 0.0]), red), Observation(0, 2, np.array([90.0, 0.0]), blue),
+           Observation(1, 1, np.array([40.0, 0.0]), blue)]
+    assert sorted(map(sorted, fuse(obs, radius=100))) == [[0, 2], [1]]
+    assert sorted(map(sorted, fuse(obs, radius=100, appearance_weight=2))) == [[0], [1, 2]]
+
+
+def test_ground_tracker_starts_a_new_id_for_somebody_who_looks_different():
+    red, blue = np.array([1.0, 0.0]), np.array([0.0, 1.0])
+    tr = GroundTracker(fuse_radius=100, max_step=100, min_length=1, min_cameras=2)
+    for t, look in enumerate([red, red, red, blue]):  # same place, same DeepSORT ids
+        tr.update(t, t, [Observation(c, 1, np.array([0.0, 0.0]), look) for c in (0, 1)])
+    assign, _ = tr.results()
+    assert assign[(0, 0, 1)] == assign[(2, 0, 1)] != assign[(3, 0, 1)]
+
+
 def test_ground_tracker_keeps_identity_while_walking():
     tr = GroundTracker(fuse_radius=100, max_step=100, min_length=1, min_cameras=2)
     for t in range(6):  # two people walking in parallel, 10 m apart, seen by cameras 0 and 1
