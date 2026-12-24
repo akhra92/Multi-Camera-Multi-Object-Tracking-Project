@@ -1,10 +1,14 @@
 """MOT metrics with py-motmetrics (MOTA, IDF1, ...).
 
 Three views of the result:
-  per_camera   boxes in each camera, local DeepSORT ids (IoU >= 0.5)       -> single-camera tracking quality
+  per_camera   boxes in each camera, local DeepSORT ids (IoU >= 0.5)       -> single-camera tracking quality, before
+                                                                              the global stage drops any box
   cross_camera boxes in all cameras together, global ids (IoU >= 0.5)      -> MTMC IDF1: one person must keep the
                                                                               same id in every camera
   ground       ground-plane positions, global ids (distance <= 1 m)        -> the usual WILDTRACK tracking metric
+
+Ground-truth boxes are clipped to the image first: WILDTRACK draws the whole person, also the part outside the frame,
+which no detector can predict.
 
 Distance matrices are computed here (motmetrics' own helpers use np.asfarray, removed in NumPy 2).
 """
@@ -30,6 +34,12 @@ def iou_distance(gt: np.ndarray, pred: np.ndarray, iou_threshold: float) -> np.n
     return d
 
 
+def clip_box(box, image_size: tuple[int, int]) -> tuple[float, float, float, float]:
+    w, h = image_size
+    x1, y1, x2, y2 = box
+    return min(max(x1, 0), w), min(max(y1, 0), h), min(max(x2, 0), w), min(max(y2, 0), h)
+
+
 def euclidean_distance(gt: np.ndarray, pred: np.ndarray, max_dist: float) -> np.ndarray:
     if len(gt) == 0 or len(pred) == 0:
         return np.empty((len(gt), len(pred)))
@@ -44,16 +54,23 @@ def summarize(accs: dict[str, mm.MOTAccumulator]) -> dict[str, dict[str, float]]
     return {name: {k: float(v) for k, v in row.items()} for name, row in df.iterrows()}
 
 
-def evaluate(gt: dict, boxes: list[dict], ground: dict, num_cameras: int, iou_threshold: float = 0.5,
-             ground_dist_cm: float = 100.0) -> dict:
+def _by_frame_cam(rows: list[dict]) -> dict[tuple[int, int], list[dict]]:
+    out: dict[tuple[int, int], list[dict]] = {}
+    for r in rows:
+        out.setdefault((r["frame"], r["cam"]), []).append(r)
+    return out
+
+
+def evaluate(gt: dict, local_boxes: list[dict], boxes: list[dict], ground: dict, num_cameras: int,
+             image_size: tuple[int, int], iou_threshold: float = 0.5, ground_dist_cm: float = 100.0) -> dict:
     """
-    gt:     frame -> list of {'person_id', 'world', 'boxes': {cam: box}}   (Wildtrack.annotations)
-    boxes:  rows {'frame', 'cam', 'local_id', 'global_id', 'box'}
-    ground: frame -> {global id: (x, y)}
+    gt:          frame -> list of {'person_id', 'world', 'boxes': {cam: box}}   (Wildtrack.annotations)
+    local_boxes: rows {'frame', 'cam', 'local_id', 'box'}, every single-camera track box in the annotated area
+    boxes:       rows {'frame', 'cam', 'global_id', 'box'}, the boxes that got a global id
+    ground:      frame -> {global id: (x, y)}
+    image_size:  (width, height)
     """
-    by_frame_cam: dict[tuple, list] = {}
-    for r in boxes:
-        by_frame_cam.setdefault((r["frame"], r["cam"]), []).append(r)
+    local_by, global_by = _by_frame_cam(local_boxes), _by_frame_cam(boxes)
 
     per_cam = {f"C{c + 1}": mm.MOTAccumulator(auto_id=False) for c in range(num_cameras)}
     cross = mm.MOTAccumulator(auto_id=False)
@@ -61,11 +78,13 @@ def evaluate(gt: dict, boxes: list[dict], ground: dict, num_cameras: int, iou_th
     for frame in sorted(gt):
         people = gt[frame]
         for c in range(num_cameras):
-            g = [(p["person_id"], p["boxes"][c]) for p in people if c in p["boxes"]]
-            pr = by_frame_cam.get((frame, c), [])
-            d = iou_distance([b for _, b in g], [r["box"] for r in pr], iou_threshold)
-            gid = [i for i, _ in g]
+            gid = [p["person_id"] for p in people if c in p["boxes"]]
+            gt_boxes = [clip_box(p["boxes"][c], image_size) for p in people if c in p["boxes"]]
+            pr = local_by.get((frame, c), [])
+            d = iou_distance(gt_boxes, [r["box"] for r in pr], iou_threshold)
             per_cam[f"C{c + 1}"].update(gid, [r["local_id"] for r in pr], d, frameid=frame)
+            pr = global_by.get((frame, c), [])
+            d = iou_distance(gt_boxes, [r["box"] for r in pr], iou_threshold)
             # offset frame ids per camera so all cameras form one long sequence with shared identities
             cross.update(gid, [r["global_id"] for r in pr], d, frameid=c * 10**7 + frame)
         gp = ground.get(frame, {})

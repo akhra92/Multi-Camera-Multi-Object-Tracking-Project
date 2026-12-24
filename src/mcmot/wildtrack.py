@@ -13,6 +13,7 @@ Ground plane: a 480 x 1440 grid of 2.5 cm cells starting at (-300, -900) cm, i.e
 import json
 import re
 import xml.etree.ElementTree as ET
+from functools import cached_property
 from pathlib import Path
 
 import cv2
@@ -39,6 +40,11 @@ def in_area(xy: np.ndarray, margin_cm: float = 0.0) -> np.ndarray:
     x0, y0, x1, y1 = AREA_CM
     return ((xy[:, 0] >= x0 - margin_cm) & (xy[:, 0] <= x1 + margin_cm)
             & (xy[:, 1] >= y0 - margin_cm) & (xy[:, 1] <= y1 + margin_cm))
+
+
+def is_visible(view: dict) -> bool:
+    """Not visible = all four coordinates are -1; a real box may well start at xmin = -1."""
+    return any(view[k] != -1 for k in ("xmin", "ymin", "xmax", "ymax"))
 
 
 def _find_dir(root: Path, name: str) -> Path:
@@ -74,6 +80,12 @@ class Wildtrack:
     def num_cameras(self) -> int:
         return len(self.cameras)
 
+    @cached_property
+    def image_size(self) -> tuple[int, int]:
+        """(width, height) of the images, the same for all cameras."""
+        h, w = cv2.imread(str(self.image_path(0, self.frames[0]))).shape[:2]
+        return w, h
+
     def split(self, which: str) -> list[int]:
         """'all', or the standard 90 / 10 split ('train' = first 360 frames, 'test' = last 40)."""
         n = int(len(self.frames) * 0.9)
@@ -89,11 +101,10 @@ class Wildtrack:
 
     def annotations(self, frame: int) -> list[dict]:
         """People at one frame: {'person_id', 'world': (x, y) cm, 'boxes': {cam: (x1, y1, x2, y2)}}.
-        Only cameras that see the person have a box."""
+        Only cameras that see the person have a box. Boxes may extend outside the image."""
         people = json.loads((self.annotation_dir / f"{frame:08d}.json").read_text())
         out = []
         for p in people:
-            boxes = {v["viewNum"]: (v["xmin"], v["ymin"], v["xmax"], v["ymax"])
-                     for v in p["views"] if v["xmin"] != -1}
+            boxes = {v["viewNum"]: (v["xmin"], v["ymin"], v["xmax"], v["ymax"]) for v in p["views"] if is_visible(v)}
             out.append({"person_id": p["personID"], "world": position_to_world(p["positionID"]), "boxes": boxes})
         return out

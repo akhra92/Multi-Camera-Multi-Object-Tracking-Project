@@ -50,6 +50,24 @@ def test_ground_tracker_keeps_identity_while_walking():
     np.testing.assert_allclose(ground[25][assign[(25, 0, 0)]], [302.5, 0])
 
 
+def test_ground_tracker_does_not_follow_a_switched_local_id():
+    """DeepSORT id 1 of camera 0 moves to somebody 9 m away: that is a new person, not a 9 m step."""
+    tr = GroundTracker(fuse_radius=100, max_step=100, max_jump=200, min_length=1, min_cameras=2)
+    for t in range(4):
+        tr.update(t, t, [Observation(0, 1, np.array([0.0, 0.0])), Observation(1, 1, np.array([10.0, 0.0]))])
+    tr.update(4, 4, [Observation(0, 1, np.array([900.0, 0.0])), Observation(2, 7, np.array([910.0, 0.0]))])
+    assign, _ = tr.results()
+    assert assign[(4, 0, 1)] != assign[(3, 0, 1)]
+
+
+def test_ground_tracker_local_id_bridges_a_step_beyond_max_step():
+    tr = GroundTracker(fuse_radius=100, max_step=100, max_jump=200, min_length=1, min_cameras=2)
+    for t, x in enumerate([0.0, 0.0, 150.0]):
+        tr.update(t, t, [Observation(c, 1, np.array([x, 0.0])) for c in (0, 1)])
+    assign, _ = tr.results()
+    assert assign[(2, 0, 1)] == assign[(0, 0, 1)]
+
+
 def test_iou_distance_threshold():
     d = iou_distance([[0, 0, 10, 10]], [[0, 0, 10, 10], [5, 5, 15, 15]], 0.5)
     assert d[0, 0] == 0 and np.isnan(d[0, 1])
@@ -61,6 +79,22 @@ def test_perfect_prediction_scores_one():
     rows = [{"frame": f, "cam": c, "local_id": 1, "global_id": 0, "box": b}
             for f, people in gt.items() for c, b in people[0]["boxes"].items()]
     ground = {f: {0: np.array(people[0]["world"])} for f, people in gt.items()}
-    m = evaluate(gt, rows, ground, num_cameras=2)
+    m = evaluate(gt, rows, rows, ground, num_cameras=2, image_size=(100, 100))
     for name in ("C1", "C2", "cross_camera", "ground"):
         assert m[name]["mota"] == 1.0 and m[name]["idf1"] == 1.0
+
+
+def test_per_camera_scores_include_boxes_the_global_stage_dropped():
+    gt = {f: [{"person_id": 3, "world": (0.0, 0.0), "boxes": {0: (0, 0, 10, 20)}}] for f in range(4)}
+    good = [{"frame": f, "cam": 0, "local_id": 1, "global_id": 0, "box": (0, 0, 10, 20)} for f in range(4)]
+    dropped = [{"frame": f, "cam": 0, "local_id": 2, "box": (50, 50, 60, 70)} for f in range(4)]
+    m = evaluate(gt, good + dropped, good, {f: {0: np.zeros(2)} for f in range(4)}, 1, (100, 100))
+    assert m["C1"]["num_false_positives"] == 4 and m["cross_camera"]["num_false_positives"] == 0
+
+
+def test_ground_truth_boxes_are_clipped_to_the_image():
+    """Only the right third of the person is inside the image; a detector can find no more than that."""
+    gt = {0: [{"person_id": 3, "world": (0.0, 0.0), "boxes": {0: (-20, 0, 10, 20)}}]}
+    rows = [{"frame": 0, "cam": 0, "local_id": 1, "global_id": 0, "box": (0, 0, 10, 20)}]
+    m = evaluate(gt, rows, rows, {0: {0: np.zeros(2)}}, 1, (100, 100))
+    assert m["C1"]["recall"] == 1.0 and m["cross_camera"]["recall"] == 1.0

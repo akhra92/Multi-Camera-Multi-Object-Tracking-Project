@@ -6,6 +6,7 @@ after `n_init` consecutive hits and deleted after `max_age` missed frames.
 
 One appearance embedder is shared by all cameras (loaded once, batched per image).
 """
+import contextlib
 from dataclasses import dataclass
 
 import numpy as np
@@ -20,13 +21,33 @@ class TrackObs:
     feature: np.ndarray  # L2-normalised appearance embedding
 
 
+def cuda_index(device) -> int | None:
+    """GPU index of a detector `device` setting (1, "1", "cuda:1", "0,1" -> first GPU); None for the CPU."""
+    name = str(device).lower()
+    if name in ("cpu", "mps"):
+        return None
+    first = name.removeprefix("cuda").lstrip(":").split(",")[0].strip()
+    return int(first) if first.isdigit() else 0
+
+
 class AppearanceEmbedder:
     """ImageNet MobileNetV2 bottleneck features (DeepSORT-realtime's default embedder), L2-normalised."""
 
-    def __init__(self, gpu: bool = True):
+    def __init__(self, device=0):
+        import torch
         from deep_sort_realtime.embedder.embedder_pytorch import MobileNetv2_Embedder
 
-        self.model = MobileNetv2_Embedder(half=gpu, max_batch_size=64, bgr=True, gpu=gpu)
+        self.gpu = cuda_index(device) if torch.cuda.is_available() else None
+        with self._on_device():
+            self.model = MobileNetv2_Embedder(half=self.gpu is not None, max_batch_size=64, bgr=True,
+                                              gpu=self.gpu is not None)
+
+    def _on_device(self):
+        """The library calls a bare .cuda(), which means "the current GPU", and Ultralytics changes the current GPU:
+        pin it for every call so the weights and the crops end up on the same one."""
+        import torch
+
+        return contextlib.nullcontext() if self.gpu is None else torch.cuda.device(self.gpu)
 
     def __call__(self, image: np.ndarray, boxes: np.ndarray) -> np.ndarray:
         if len(boxes) == 0:
@@ -34,8 +55,10 @@ class AppearanceEmbedder:
         h, w = image.shape[:2]
         crops = []
         for x1, y1, x2, y2 in boxes.astype(int):
-            crops.append(image[max(0, y1):min(h, y2), max(0, x1):min(w, x2)])
-        feats = np.asarray(self.model.predict(crops), dtype=np.float32)
+            x1, y1 = min(max(0, x1), w - 1), min(max(0, y1), h - 1)
+            crops.append(image[y1:max(y1 + 1, min(h, y2)), x1:max(x1 + 1, min(w, x2))])  # at least 1 pixel
+        with self._on_device():
+            feats = np.asarray(self.model.predict(crops), dtype=np.float32)
         return feats / (np.linalg.norm(feats, axis=1, keepdims=True) + 1e-12)
 
 

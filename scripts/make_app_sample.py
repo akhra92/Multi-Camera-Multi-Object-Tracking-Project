@@ -17,7 +17,7 @@ import cv2
 import numpy as np
 
 from mcmot.single_video import H264Writer
-from mcmot.wildtrack import CAMERAS, FPS, Wildtrack
+from mcmot.wildtrack import CAMERAS, FPS, Wildtrack, is_visible
 
 SCALE = 0.5
 
@@ -47,7 +47,7 @@ def main() -> None:
         people = json.loads((ds.annotation_dir / f"{f:08d}.json").read_text())
         for p in people:
             for v in p["views"]:
-                if v["xmin"] != -1:
+                if is_visible(v):
                     for k in ("xmin", "ymin", "xmax", "ymax"):
                         v[k] = round(v[k] * SCALE)
         (root / "annotations_positions").mkdir(parents=True, exist_ok=True)

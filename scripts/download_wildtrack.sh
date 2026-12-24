@@ -8,6 +8,9 @@ set -euo pipefail
 DIR="${1:-data}"
 URL=https://documents.epfl.ch/groups/c/cv/cvlab-unit/www/data/Wildtrack/Wildtrack_dataset_full.zip
 SIZE=6807496358
+if [ -e "$DIR/Wildtrack" ]; then  # mv below would nest a second copy inside it
+  echo "$DIR/Wildtrack already exists; remove it first to download again"; exit 0
+fi
 mkdir -p "$DIR" && cd "$DIR"
 # the server drops long transfers; -C - resumes where the last attempt stopped
 until [ "$(stat -c %s Wildtrack_dataset_full.zip 2>/dev/null || echo 0)" = "$SIZE" ]; do

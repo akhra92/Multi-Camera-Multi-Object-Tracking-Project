@@ -11,6 +11,8 @@ Two steps, run frame by frame:
    The cost combines
      - ground distance to the track's predicted position (constant velocity), gated at `max_step`, and
      - ID votes: the share of the group's (camera, DeepSORT id) pairs that already belonged to that global track.
+       Votes widen the gate to `max_jump` per elapsed frame but never remove it: when DeepSORT hands an id to
+       somebody else, the global track must not follow it across the square.
    Votes carry DeepSORT's appearance-based continuity across frames; distance handles new or re-appearing tracks.
    Unmatched people start new global tracks; tracks unseen for `max_age` frames end. Global tracks shorter than
    `min_length` frames are dropped as noise.
@@ -69,9 +71,11 @@ class GlobalTrack:
 
 
 class GroundTracker:
-    def __init__(self, fuse_radius=75.0, max_step=150.0, vote_weight=1.0, max_age=5, min_length=3, min_cameras=1):
+    def __init__(self, fuse_radius=75.0, max_step=150.0, vote_weight=1.0, max_age=5, min_length=3, min_cameras=1,
+                 max_jump=200.0):
         self.fuse_radius, self.max_step, self.vote_weight = fuse_radius, max_step, vote_weight
         self.max_age, self.min_length, self.min_cameras = max_age, min_length, min_cameras
+        self.max_jump = max_jump
         self.tracks: list[GlobalTrack] = []
         self.local_to_global: dict[tuple[int, int], int] = {}
         self.assign: dict[tuple[int, int, int], int] = {}  # (frame, cam, local id) -> global id
@@ -90,7 +94,7 @@ class GroundTracker:
             for j, tr in enumerate(active):
                 dist = np.linalg.norm(centers[i] - tr.predict(t))
                 votes = sum(self.local_to_global.get(k) == tr.gid for k in keys) / len(keys)
-                if dist <= self.max_step or votes > 0:
+                if dist <= self.max_step or (votes > 0 and dist <= self.max_jump * (t - tr.last)):
                     cost[i, j] = dist / self.max_step - self.vote_weight * votes
         matched = {}
         if cost.size:

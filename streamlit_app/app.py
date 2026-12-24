@@ -23,6 +23,7 @@ DEFAULT_VIDEO = ROOT / "assets" / "sample" / "default_video.mp4"
 SAMPLE_DATA = ROOT / "assets" / "sample" / "wildtrack"
 MODELS = {"YOLO11n (fastest)": "yolo11n.pt", "YOLO11s": "yolo11s.pt", "YOLO11m (best, slow on CPU)": "yolo11m.pt"}
 UPLOAD_DIR = Path(tempfile.gettempdir()) / "mcmot_uploads"
+MAX_STRIDE = 30
 UPLOAD_MAX_AGE_S = 3600  # uploads untouched this long belong to closed sessions
 
 st.set_page_config(page_title="Multi-Camera Multi-Object Tracking", page_icon="🎥", layout="wide")
@@ -34,7 +35,7 @@ def load_models(weights: str):
 
     device = 0 if torch.cuda.is_available() else "cpu"
     det = PersonDetector(str(ROOT / weights) if (ROOT / weights).exists() else weights, device=device)
-    return det, AppearanceEmbedder(gpu=device != "cpu"), device
+    return det, AppearanceEmbedder(device), device
 
 
 @st.cache_resource
@@ -94,7 +95,8 @@ st.markdown("Pretrained YOLO11 person detection + DeepSORT tracking. With calibr
 tab_video, tab_multi = st.tabs(["🎬 Track a video", "🗺️ Multi-camera (WILDTRACK sample)"])
 
 # ---------------------------------------------------------------- single video
-with tab_video:
+def video_tab() -> None:
+    """Returns early on an unreadable file; st.stop() would also remove the multi-camera tab."""
     st.markdown("Upload a video, or leave it empty to use the **default video** (WILDTRACK camera C1, 2 fps). "
                 "A single uncalibrated video has no ground plane, so ids are per-video DeepSORT track ids.")
     upload = st.file_uploader("Video", type=["mp4", "mov", "avi", "mkv", "webm", "mpeg4"])
@@ -107,12 +109,12 @@ with tab_video:
         fps, total, w, h = video_info(src)
     except ValueError:
         st.error("This file could not be read as a video.")
-        st.stop()
+        return
     st.caption(f"Input: **{source_name}**: {w}x{h}, {fps:.1f} fps, {total} frames ({total / fps:.1f} s)")
 
     c1, c2, c3 = st.columns(3)
     default_stride = max(1, round(fps / 5)) if upload is not None else 1  # ~5 fps keeps CPU time reasonable
-    stride = c1.number_input("Process every n-th frame", 1, 30, default_stride,
+    stride = c1.number_input("Process every n-th frame", 1, MAX_STRIDE, min(default_stride, MAX_STRIDE),
                              help="Higher = faster; the output plays at fps / n.")
     max_frames = c2.number_input("Max processed frames", 10, 2000, min(150, max(10, -(-total // stride))),
                                  help="Caps run time, mainly on CPU.")
@@ -146,6 +148,10 @@ with tab_video:
     elif result:
         st.info("Settings or input changed: press **Run tracking** again.")
 
+
+with tab_video:
+    video_tab()
+
 # ---------------------------------------------------------------- multi-camera
 with tab_multi:
     ds = Wildtrack(SAMPLE_DATA)
@@ -161,8 +167,8 @@ with tab_multi:
         cfg = load_config(str(ROOT / "configs" / "wildtrack.yaml"), [])
         with exclusive_models():
             bar, update = progress_bar("Detecting + tracking in 7 cameras")
-            rows, ground = track_all(ds, ds.frames, cfg, det=det.with_settings(imgsz=960, conf=conf),  # 960x540 images
-                                     emb=emb, progress=update)
+            rows, ground, local_rows = track_all(ds, ds.frames, cfg, emb=emb, progress=update,
+                                                 det=det.with_settings(imgsz=960, conf=conf))  # 960x540 images
         bar.progress(1.0, text="Rendering video...")
         gt = {f: ds.annotations(f) for f in ds.frames}
         with tempfile.TemporaryDirectory() as tmp:
@@ -174,7 +180,8 @@ with tab_multi:
             video_bytes = out.read_bytes()
         bar.empty()
         e = cfg["evaluation"]
-        metrics = evaluate(gt, rows, ground, ds.num_cameras, e["iou_threshold"], e["ground_dist_cm"])
+        metrics = evaluate(gt, local_rows, rows, ground, ds.num_cameras, ds.image_size, e["iou_threshold"],
+                           e["ground_dist_cm"])
         st.session_state["multi_result"] = (key, video_bytes, metrics, rows, ground)
 
     result = st.session_state.get("multi_result")
@@ -190,7 +197,7 @@ with tab_multi:
         table = pd.DataFrame(metrics).T[["mota", "idf1", "precision", "recall", "num_switches", "num_unique_objects"]]
         st.dataframe(table.style.format("{:.3f}", subset=["mota", "idf1", "precision", "recall"]))
         st.caption(f"Only {len(ds.frames)} frames: the numbers are noisier than the full-dataset results in the "
-                   "README (ground MOTA 0.49 / IDF1 0.58 on all 400 frames with YOLO11m at full resolution).")
+                   "README (ground MOTA 0.50 / IDF1 0.58 on all 400 frames with YOLO11m at full resolution).")
         st.download_button("Download video", video_bytes, "multi_camera.mp4", "video/mp4")
     elif result:
         st.info("Settings changed: press **Run multi-camera tracking** again.")
